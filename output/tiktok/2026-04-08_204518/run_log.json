@@ -1,0 +1,63 @@
+{
+  "run_timestamp": "2026-04-08T20:56:22.643662",
+  "config": {
+    "country": "NG",
+    "num_of_posts": 10,
+    "batch_size": 2,
+    "parallel_batches": 5,
+    "batch_timeout_minutes": 10,
+    "dataset_id": "gd_lu702nij2f790tmv9h"
+  },
+  "batches": [
+    {
+      "batch_num": 1,
+      "batch_label": "batch_001__nigeriatiktok_vaginal_supposit__nigeriantiktok_vaginal_supposi",
+      "keywords": [
+        "nigeriatiktok\ud83c\uddf3\ud83c\uddec\ud83c\uddf3\ud83c\uddec\ud83c\uddf3\ud83c\uddec vaginal suppository",
+        "nigeriantiktok\ud83c\uddf3\ud83c\uddec\ud83c\uddf3\ud83c\uddec\ud83c\uddf3\ud83c\uddec\u2764\ufe0f\u2764\ufe0f\ud83c\uddf3\ud83c\uddec\ud83c\uddf3\ud83c\uddec\ud83c\uddf3\ud83c\uddec vaginal suppository"
+      ],
+      "status": "empty",
+      "results_count": 0
+    },
+    {
+      "batch_num": 2,
+      "batch_label": "batch_002__lagosnigeria_vaginal_supposito__tiktoknigeriannigeria_vaginal_",
+      "keywords": [
+        "lagosnigeria\ud83c\uddf3\ud83c\uddec vaginal suppository",
+        "tiktoknigeriannigeria\ud83c\uddf3\ud83c\uddec vaginal suppository"
+      ],
+      "status": "empty",
+      "results_count": 0
+    },
+    {
+      "batch_num": 3,
+      "batch_label": "batch_003__northernnigerian_vaginal_suppo__arewa__tiktok_vaginal_supposit",
+      "keywords": [
+        "northernnigerian vaginal suppository",
+        "arewa__tiktok vaginal suppository"
+      ],
+      "status": "empty",
+      "results_count": 0
+    },
+    {
+      "batch_num": 4,
+      "batch_label": "batch_004__titoknigeria_vaginal_supposito__tikoknigeria_vaginal_supposito",
+      "keywords": [
+        "titoknigeria\ud83c\uddf3\ud83c\uddec vaginal suppository",
+        "tikoknigeria\ud83c\uddf3\ud83c\uddec vaginal suppository"
+      ],
+      "status": "done",
+      "results_count": 20
+    },
+    {
+      "batch_num": 5,
+      "batch_label": "batch_005__nigeriantiktok_vaginal_supposi__nigeriantiktok_vaginal_supposi",
+      "keywords": [
+        "nigeriantiktok vaginal suppository",
+        "nigeriantiktok\ud83c\uddf3\ud83c\uddec\ud83c\uddf3\ud83c\uddec\ud83c\uddf3\ud83c\uddec vaginal suppository"
+      ],
+      "status": "empty",
+      "results_count": 0
+    }
+  ]
+}
