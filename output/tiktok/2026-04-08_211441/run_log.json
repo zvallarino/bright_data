@@ -1,0 +1,63 @@
+{
+  "run_timestamp": "2026-04-08T21:25:45.981410",
+  "config": {
+    "country": "",
+    "num_of_posts": 10,
+    "batch_size": 2,
+    "parallel_batches": 5,
+    "batch_timeout_minutes": 10,
+    "dataset_id": "gd_lu702nij2f790tmv9h"
+  },
+  "batches": [
+    {
+      "batch_num": 1,
+      "batch_label": "batch_001__cat__dog",
+      "keywords": [
+        "cat",
+        "dog"
+      ],
+      "status": "empty",
+      "results_count": 0
+    },
+    {
+      "batch_num": 2,
+      "batch_label": "batch_002__fish__china",
+      "keywords": [
+        "fish",
+        "china"
+      ],
+      "status": "done",
+      "results_count": 20
+    },
+    {
+      "batch_num": 3,
+      "batch_label": "batch_003__rat__pokemon",
+      "keywords": [
+        "rat",
+        "pokemon"
+      ],
+      "status": "empty",
+      "results_count": 0
+    },
+    {
+      "batch_num": 4,
+      "batch_label": "batch_004__xijinping__trump",
+      "keywords": [
+        "xijinping",
+        "trump"
+      ],
+      "status": "empty",
+      "results_count": 0
+    },
+    {
+      "batch_num": 5,
+      "batch_label": "batch_005__italy__roma",
+      "keywords": [
+        "italy",
+        "roma"
+      ],
+      "status": "done",
+      "results_count": 20
+    }
+  ]
+}

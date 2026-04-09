@@ -1,65 +1,52 @@
 #!/usr/bin/env python3
 """
-TikTok Keyword Scraper via Bright Data API
-===========================================
-Reads keywords from an Excel file, sends them ALL in one batch to Bright Data's
-TikTok discovery endpoint, polls for results, and saves output to an Excel file.
-
-Discovery scraping is always async — expect 2-10 minutes of wait time.
+TikTok Keyword Scraper — Bright Data (Production)
+===================================================
+Strategy: ONE keyword → ONE /trigger call → ONE snapshot.
+All keywords fire concurrently (up to MAX_CONCURRENT).
+All snapshots polled in parallel with asyncio + aiohttp.
+Each snapshot saves immediately when ready — no data lost on Ctrl+C.
+ 
+Why this approach:
+  - Bright Data allows up to 100 concurrent discovery requests
+  - One big batch = slowest keyword holds up everything
+  - Individual snapshots = fast keywords return fast, slow ones don't block
+  - This is the same pattern used by the unofficial Bright Data Python SDK
 """
-
+ 
+import asyncio
+import aiohttp
 import requests
-import time
 import json
 import os
 import sys
+import time
 from datetime import datetime
 from dotenv import load_dotenv
 import pandas as pd
 from openpyxl import load_workbook
-
-# Load .env file (looks for .env in the same directory as the script)
+ 
 load_dotenv()
-
+ 
 # ============================================================================
-# CONFIGURATION — Edit these variables before running
+# CONFIGURATION
 # ============================================================================
-
-# API token is loaded from .env file (BRIGHT_DATA_API_TOKEN=your_token_here)
+ 
 API_TOKEN = os.getenv("BRIGHT_DATA_API_TOKEN")
-
-# Bright Data TikTok dataset ID (from your curl command)
 DATASET_ID = "gd_lu702nij2f790tmv9h"
-
-# Country code for TikTok search (e.g., "US", "GB", "CN", "" for any)
-COUNTRY = ""
-# COUNTRY = "US"
-# COUNTRY = "GB"
-# COUNTRY = "CN"
-
-# Number of posts to collect PER KEYWORD
-# Without this, Bright Data scrapes UNLIMITED posts (very slow!)
-# Set to a small number to start. Increase as needed.
-NUM_OF_POSTS = 5
-# NUM_OF_POSTS = 10
-# NUM_OF_POSTS = 20
-# NUM_OF_POSTS = 50
-
-# Input Excel file path (column A should contain your keywords)
+ 
+COUNTRY = ""                # empty = faster, your keywords handle geo-targeting
+NUM_OF_POSTS = 30           # posts per keyword
+ 
+MAX_KEYWORDS = None         # set to None for all keywords in the file
+MAX_CONCURRENT = 50         # how many /trigger calls fire at once (max 100)
+POLL_INTERVAL = 15          # seconds between poll checks
+POLL_TIMEOUT = 900          # 15 minutes max per snapshot
+ 
 INPUT_EXCEL_PATH = "tiktok_keywords.xlsx"
-
-# Sheet name in the input Excel file (set to None to use the first sheet)
 INPUT_SHEET_NAME = None
-
-# Output folder (set this to your OneDrive path)
-# Example Windows OneDrive: "C:/Users/YourName/OneDrive/BrightData/TikTok/"
-# Example Mac OneDrive:     "/Users/YourName/OneDrive/BrightData/TikTok/"
-# Example Ubuntu:           "/home/yourname/OneDrive/BrightData/TikTok/"
 OUTPUT_FOLDER = "./output/tiktok/"
-
-# Columns to keep in the output Excel file.
-# The full JSON is saved as a raw backup, then filtered to just these columns.
-# Comment/uncomment columns as needed. Add any back if researchers change their mind.
+ 
 OUTPUT_COLUMNS = [
     "url",
     "post_id",
@@ -73,58 +60,32 @@ OUTPUT_COLUMNS = [
     "video_duration",
     "hashtags",
     "post_type",
-    # "profile_followers",       # removed — user-identifying
-    # "profile_id",              # removed — user-identifying
-    # "profile_username",        # removed — user-identifying
-    # "profile_url",             # removed — user-identifying
-    # "profile_avatar",          # removed — user-identifying
-    # "profile_biography",       # removed — user-identifying
-    # "account_id",              # removed — user-identifying
     "region",
     "subtitle_format",
     "subtitle_info",
     "cdn_link",
-    # "original_sound",          # uncomment if researchers want audio/song info
     "timestamp",
     "discovery_input.search_keyword",
     "discovery_input.num_of_posts",
     "discovery_input.country",
 ]
-
-# Polling settings
-# Discovery scraping typically takes 2-10 minutes.
-# We poll every 30 seconds for up to 20 minutes.
-POLL_INTERVAL_SECONDS = 30
-POLL_MAX_ATTEMPTS = 40  # 40 * 30s = 20 minutes max wait
-
+ 
 # ============================================================================
 # END CONFIGURATION
 # ============================================================================
-
-
-def green(text):
-    return f"\033[92m{text}\033[0m"
-
-
-def yellow(text):
-    return f"\033[93m{text}\033[0m"
-
-
-def red(text):
-    return f"\033[91m{text}\033[0m"
-
-
+ 
+def green(text):  return f"\033[92m{text}\033[0m"
+def yellow(text): return f"\033[93m{text}\033[0m"
+def red(text):    return f"\033[91m{text}\033[0m"
+def cyan(text):   return f"\033[96m{text}\033[0m"
+ 
 def elapsed_str(start_time):
-    """Return a human-readable elapsed time string."""
     elapsed = int(time.time() - start_time)
     mins, secs = divmod(elapsed, 60)
-    if mins > 0:
-        return f"{mins}m {secs}s"
-    return f"{secs}s"
-
-
+    return f"{mins}m {secs}s" if mins > 0 else f"{secs}s"
+ 
+ 
 def read_keywords(filepath, sheet_name=None):
-    """Read keywords from column A of an Excel file."""
     wb = load_workbook(filepath, read_only=True)
     ws = wb[sheet_name] if sheet_name else wb.active
     keywords = []
@@ -134,219 +95,299 @@ def read_keywords(filepath, sheet_name=None):
             keywords.append(str(val).strip())
     wb.close()
     return keywords
-
-
+ 
+ 
 def test_connection():
-    """Quick test to verify the API token works."""
     print("\n--- Testing Bright Data Connection ---")
-    print(f"  Token: {API_TOKEN[:8]}...{API_TOKEN[-4:]}")
-    print(f"  Dataset: {DATASET_ID}")
     headers = {
         "Authorization": f"Bearer {API_TOKEN}",
         "Content-Type": "application/json",
     }
-    payload = {"input": [{"search_keyword": "test", "country": ""}]}
     url = (
-        f"https://api.brightdata.com/datasets/v3/scrape"
+        f"https://api.brightdata.com/datasets/v3/trigger"
         f"?dataset_id={DATASET_ID}"
-        f"&notify=false&include_errors=true"
+        f"&include_errors=true"
         f"&type=discover_new&discover_by=keyword"
+        f"&limit_per_input=1"
     )
     try:
-        print(f"  Sending test request...")
-        resp = requests.post(url, headers=headers, json=payload, timeout=120)
-        print(f"  HTTP {resp.status_code}")
+        resp = requests.post(url, headers=headers,
+                             json=[{"search_keyword": "test", "num_of_posts": "1"}],
+                             timeout=30)
         if resp.status_code in (200, 201, 202):
-            print(green("  ✔ Connected to Bright Data!"))
+            print(green("  ✔ Connected!"))
+            snap = resp.json().get("snapshot_id")
+            if snap:
+                requests.post(
+                    f"https://api.brightdata.com/datasets/v3/cancel/{snap}",
+                    headers={"Authorization": f"Bearer {API_TOKEN}"}, timeout=10
+                )
             return True
-        elif resp.status_code == 401:
-            print(red("  ✘ Auth failed — check your API token in .env"))
-            return False
-        elif resp.status_code == 403:
-            print(red("  ✘ Forbidden — token may not have access to this dataset"))
-            return False
         else:
-            print(red(f"  ✘ Failed — HTTP {resp.status_code}: {resp.text[:300]}"))
+            print(red(f"  ✘ HTTP {resp.status_code}: {resp.text[:200]}"))
             return False
-    except requests.exceptions.Timeout:
-        print(red("  ✘ Timed out (120s). Try again."))
+    except Exception as e:
+        print(red(f"  ✘ {e}"))
         return False
-    except requests.exceptions.RequestException as e:
-        print(red(f"  ✘ Connection error: {e}"))
-        return False
-
-
-def scrape_all_keywords(keywords):
-    """Send ALL keywords in one batch and return results."""
-    headers = {
-        "Authorization": f"Bearer {API_TOKEN}",
-        "Content-Type": "application/json",
-    }
+ 
+ 
+# ── Async engine ─────────────────────────────────────────────────────────────
+ 
+async def trigger_one(session, keyword, semaphore):
+    """Fire ONE /trigger call for ONE keyword. Returns (keyword, snapshot_id)."""
     url = (
-        f"https://api.brightdata.com/datasets/v3/scrape"
+        f"https://api.brightdata.com/datasets/v3/trigger"
         f"?dataset_id={DATASET_ID}"
-        f"&notify=false&include_errors=true"
+        f"&include_errors=true"
         f"&type=discover_new&discover_by=keyword"
         f"&limit_per_input={NUM_OF_POSTS}"
     )
-
-    input_list = [
-        {"search_keyword": kw, "country": COUNTRY, "num_of_posts": str(NUM_OF_POSTS)}
-        for kw in keywords
-    ]
-    payload = {"input": input_list}
-
-    print(f"\n--- Sending {len(keywords)} keyword(s) in one batch ---")
-    for i, kw in enumerate(keywords, 1):
-        print(f"  {i}. {kw}")
-
-    resp = requests.post(url, headers=headers, json=payload, timeout=120)
-    print(f"\n  HTTP {resp.status_code}")
-
-    if resp.status_code in (200, 201, 202):
-        data = resp.json()
-        snapshot_id = data.get("snapshot_id") if isinstance(data, dict) else None
-
-        if isinstance(data, list):
-            return data
-        elif snapshot_id:
-            return poll_for_results(snapshot_id)
-        else:
-            return data
-    else:
-        print(red(f"  ✘ API error HTTP {resp.status_code}: {resp.text[:300]}"))
-        return {"error": resp.status_code, "message": resp.text[:500]}
-
-
-def poll_for_results(snapshot_id):
-    """Poll Bright Data for async results. Discovery scraping takes 2-10 min."""
-    max_wait = POLL_MAX_ATTEMPTS * POLL_INTERVAL_SECONDS // 60
-    print(yellow(f"\n  ⏳ Snapshot: {snapshot_id}"))
-    print(yellow(f"  ⏳ Discovery scraping is async — typically takes 2-10 minutes."))
-    print(yellow(f"  ⏳ Polling every {POLL_INTERVAL_SECONDS}s (max {max_wait} min). Just let it run.\n"))
-
-    headers = {"Authorization": f"Bearer {API_TOKEN}"}
-    url = f"https://api.brightdata.com/datasets/v3/snapshot/{snapshot_id}?format=json"
-    start_time = time.time()
-
-    for attempt in range(1, POLL_MAX_ATTEMPTS + 1):
-        time.sleep(POLL_INTERVAL_SECONDS)
+    headers = {
+        "Authorization": f"Bearer {API_TOKEN}",
+        "Content-Type": "application/json",
+    }
+    payload = [{
+        "search_keyword": keyword,
+        "country": COUNTRY,
+        "num_of_posts": str(NUM_OF_POSTS),
+    }]
+ 
+    async with semaphore:
         try:
-            resp = requests.get(url, headers=headers, timeout=30)
-        except requests.exceptions.RequestException as e:
-            print(red(f"  ✘ Poll request failed: {e} — will retry"))
+            async with session.post(url, headers=headers, json=payload, timeout=aiohttp.ClientTimeout(total=60)) as resp:
+                if resp.status in (200, 201, 202):
+                    data = await resp.json()
+                    snap_id = data.get("snapshot_id")
+                    return keyword, snap_id
+                else:
+                    text = await resp.text()
+                    print(red(f"  ✘ Trigger failed for '{keyword}': HTTP {resp.status}"))
+                    return keyword, None
+        except Exception as e:
+            print(red(f"  ✘ Trigger error for '{keyword}': {e}"))
+            return keyword, None
+ 
+ 
+async def trigger_all(keywords):
+    """Fire all keywords concurrently, respecting MAX_CONCURRENT."""
+    semaphore = asyncio.Semaphore(MAX_CONCURRENT)
+    async with aiohttp.ClientSession() as session:
+        tasks = [trigger_one(session, kw, semaphore) for kw in keywords]
+        results = await asyncio.gather(*tasks)
+    return {kw: sid for kw, sid in results if sid}
+ 
+ 
+async def poll_one(session, keyword, snapshot_id, run_folder, headers):
+    """Poll ONE snapshot until ready, then download + save immediately."""
+    snap_url = f"https://api.brightdata.com/datasets/v3/snapshot/{snapshot_id}?format=json"
+    start = time.time()
+    max_attempts = int(POLL_TIMEOUT / POLL_INTERVAL)
+ 
+    for attempt in range(max_attempts):
+        await asyncio.sleep(POLL_INTERVAL)
+        try:
+            async with session.get(snap_url, headers=headers, timeout=aiohttp.ClientTimeout(total=30)) as resp:
+                if resp.status == 200:
+                    data = await resp.json()
+                    records = data if isinstance(data, list) else [data]
+                    # Save immediately
+                    save_keyword_results(keyword, records, run_folder)
+                    took = elapsed_str(start)
+                    print(green(f"  ✔ '{keyword}': {len(records)} records ({took})"))
+                    return keyword, records
+                elif resp.status == 202:
+                    # Still processing — silent unless it's been a while
+                    if (attempt + 1) % 20 == 0:
+                        print(yellow(f"  ⏳ '{keyword}' still running ({elapsed_str(start)})..."))
+                    continue
+                else:
+                    text = await resp.text()
+                    if attempt > 5:
+                        print(red(f"  ✘ '{keyword}' poll error HTTP {resp.status}"))
+                    continue
+        except asyncio.TimeoutError:
             continue
-
-        if resp.status_code == 200:
-            print(green(f"\n  ✔ Results ready! (took {elapsed_str(start_time)})"))
-            return resp.json()
-        elif resp.status_code == 202:
-            print(f"  ⏳ [{elapsed_str(start_time)}] Still processing...")
-        else:
-            print(red(f"  ✘ Poll error HTTP {resp.status_code}: {resp.text[:300]}"))
-            return {"error": resp.status_code, "message": resp.text[:500]}
-
-    print(red(f"\n  ✘ Timed out after {max_wait} minutes."))
-    print(yellow(f"  Your snapshot ID is: {snapshot_id}"))
-    print(yellow(f"  Check it manually later:"))
-    print(yellow(f'  curl -H "Authorization: Bearer YOUR_TOKEN" '
-                 f'"https://api.brightdata.com/datasets/v3/snapshot/{snapshot_id}?format=json"'))
-    return {"error": "timeout", "snapshot_id": snapshot_id}
-
-
-def save_results(all_results):
-    """Save raw JSON backup + filtered Excel to output folder."""
-    os.makedirs(OUTPUT_FOLDER, exist_ok=True)
-    timestamp = datetime.now().strftime("%Y-%m-%d_%H%M%S")
-
-    # 1. Save raw JSON backup (full data, nothing removed)
-    raw_path = os.path.join(OUTPUT_FOLDER, f"tiktok_raw_{timestamp}.json")
+        except Exception as e:
+            continue
+ 
+    print(red(f"  ✘ '{keyword}' TIMEOUT after {POLL_TIMEOUT // 60} min (snapshot: {snapshot_id})"))
+    return keyword, []
+ 
+ 
+async def poll_all(keyword_to_snapshot, run_folder):
+    """Poll ALL snapshots concurrently."""
+    headers = {"Authorization": f"Bearer {API_TOKEN}"}
+    all_results = {}
+ 
+    async with aiohttp.ClientSession() as session:
+        tasks = [
+            poll_one(session, kw, sid, run_folder, headers)
+            for kw, sid in keyword_to_snapshot.items()
+        ]
+        for coro in asyncio.as_completed(tasks):
+            keyword, records = await coro
+            all_results[keyword] = records
+ 
+    return all_results
+ 
+ 
+# ── Save helpers ─────────────────────────────────────────────────────────────
+ 
+def save_keyword_results(keyword, records, run_folder):
+    """Save one keyword's results immediately (raw JSON)."""
+    if not records:
+        return
+    safe_name = "".join(c for c in keyword if c.isalnum() or c in " -_").strip().replace(" ", "_")[:50]
+    path = os.path.join(run_folder, "per_keyword", f"{safe_name}.json")
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w") as f:
+        json.dump(records, f, indent=2, default=str)
+ 
+ 
+def save_combined(all_results, run_folder, keywords):
+    """Merge all keyword results into one Excel + raw JSON."""
+    ts = datetime.now().strftime("%Y-%m-%d_%H%M%S")
+ 
+    # Flatten all records
+    all_records = []
+    for kw, records in all_results.items():
+        all_records.extend(records)
+ 
+    if not all_records:
+        print(red("  No records to save."))
+        return
+ 
+    # Raw JSON
+    raw_path = os.path.join(run_folder, f"raw_{ts}.json")
     with open(raw_path, "w") as f:
-        json.dump(all_results, f, indent=2, default=str)
-    print(f"\n📦 Raw JSON backup saved to: {raw_path}")
-
-    # 2. Flatten to DataFrame
-    if isinstance(all_results, list) and len(all_results) > 0:
-        if isinstance(all_results[0], dict):
-            df = pd.json_normalize(all_results, max_level=2)
-        else:
-            df = pd.DataFrame({"raw_result": all_results})
-    elif isinstance(all_results, dict):
-        df = pd.json_normalize([all_results], max_level=2)
-    else:
-        df = pd.DataFrame({"raw_result": [str(all_results)]})
-
-    # 3. Filter to only the columns we want
+        json.dump(all_records, f, indent=2, default=str)
+    print(f"📦 Raw JSON: {raw_path} ({len(all_records)} records)")
+ 
+    # DataFrame
+    df = pd.json_normalize(all_records, max_level=2)
     available = [col for col in OUTPUT_COLUMNS if col in df.columns]
-    missing = [col for col in OUTPUT_COLUMNS if col not in df.columns]
-    if missing:
-        print(yellow(f"  ⚠ These columns weren't in the data: {missing}"))
     df_filtered = df[available]
-
-    # 4. Save filtered Excel
-    output_path = os.path.join(OUTPUT_FOLDER, f"tiktok_results_{timestamp}.xlsx")
-    df_filtered.to_excel(output_path, index=False, engine="openpyxl")
-    print(green(f"✔ Filtered Excel saved to: {output_path}"))
-    print(f"  Total rows: {len(df_filtered)}")
-    print(f"  Columns: {list(df_filtered.columns)}")
-    return output_path
-
-
+ 
+    # Excel
+    xlsx_path = os.path.join(run_folder, f"results_{ts}.xlsx")
+    df_filtered.to_excel(xlsx_path, index=False, engine="openpyxl")
+    print(green(f"✔ Excel: {xlsx_path} ({len(df_filtered)} rows)"))
+ 
+    # Keyword breakdown
+    print(f"\n📊 Results per keyword:")
+    kw_col = "discovery_input.search_keyword"
+    if kw_col in df_filtered.columns:
+        counts = df_filtered[kw_col].value_counts()
+        for kw, count in counts.items():
+            print(f"  {kw}: {count}")
+        missing_kws = [kw for kw in keywords if kw not in set(counts.index)]
+        if missing_kws:
+            print(yellow(f"\n  ⚠ {len(missing_kws)} keyword(s) returned 0 results"))
+ 
+    # Run log
+    log = {
+        "timestamp": datetime.now().isoformat(),
+        "config": {
+            "country": COUNTRY, "num_of_posts": NUM_OF_POSTS,
+            "max_concurrent": MAX_CONCURRENT, "total_keywords": len(keywords),
+        },
+        "keywords": keywords,
+        "results_per_keyword": {
+            kw: len(recs) for kw, recs in all_results.items()
+        },
+        "total_records": len(all_records),
+        "keywords_with_results": sum(1 for r in all_results.values() if r),
+        "keywords_without_results": sum(1 for r in all_results.values() if not r),
+    }
+    log_path = os.path.join(run_folder, "run_log.json")
+    with open(log_path, "w") as f:
+        json.dump(log, f, indent=2)
+    print(f"📋 Run log: {log_path}")
+ 
+    return xlsx_path
+ 
+ 
+# ── Main ─────────────────────────────────────────────────────────────────────
+ 
 def main():
     print("=" * 60)
-    print("  TikTok Keyword Scraper — Bright Data")
+    print("  TikTok Keyword Scraper — Bright Data (Production)")
     print("=" * 60)
-
+ 
     if not API_TOKEN:
-        print(red("\n✘ ERROR: BRIGHT_DATA_API_TOKEN not found in .env file!"))
-        print(red("  Create a .env file with: BRIGHT_DATA_API_TOKEN=your_token_here"))
+        print(red("✘ BRIGHT_DATA_API_TOKEN not set in .env"))
         sys.exit(1)
-
+ 
     if not os.path.exists(INPUT_EXCEL_PATH):
-        print(red(f"\n✘ ERROR: Input file not found: {INPUT_EXCEL_PATH}"))
+        print(red(f"✘ File not found: {INPUT_EXCEL_PATH}"))
         sys.exit(1)
-
+ 
     if not test_connection():
-        print(red("\nAborting — fix your API token or check Bright Data status."))
         sys.exit(1)
-
+ 
+    # Load keywords
     keywords = read_keywords(INPUT_EXCEL_PATH, INPUT_SHEET_NAME)
-    print(f"\n📋 Loaded {len(keywords)} keyword(s) from {INPUT_EXCEL_PATH}")
-
+    if MAX_KEYWORDS:
+        keywords = keywords[:MAX_KEYWORDS]
+    print(f"\n📋 {len(keywords)} keyword(s)")
+    print(f"📊 {NUM_OF_POSTS} posts/keyword → up to {len(keywords) * NUM_OF_POSTS} records")
+    print(f"🔀 Max concurrent: {MAX_CONCURRENT}")
+ 
     if not keywords:
-        print(red("✘ No keywords found in column A (starting from row 2)."))
+        print(red("✘ No keywords."))
         sys.exit(1)
-
-    # Send ALL keywords in one batch — one snapshot to wait for
+ 
+    # Create run folder
+    run_ts = datetime.now().strftime("%Y-%m-%d_%H%M%S")
+    run_folder = os.path.join(OUTPUT_FOLDER, run_ts)
+    os.makedirs(os.path.join(run_folder, "per_keyword"), exist_ok=True)
+    print(f"📁 Output: {run_folder}/\n")
+ 
     start_time = time.time()
-    results = scrape_all_keywords(keywords)
-
-    if isinstance(results, list):
-        all_results = results
-    elif isinstance(results, dict) and "error" in results:
-        print(red(f"\n✘ Scraping failed: {results}"))
+ 
+    # ── Step 1: TRIGGER all keywords ──
+    print(f"🚀 Triggering {len(keywords)} keywords...")
+    trigger_start = time.time()
+    keyword_to_snapshot = asyncio.run(trigger_all(keywords))
+    triggered = len(keyword_to_snapshot)
+    failed_trigger = len(keywords) - triggered
+    print(green(f"\n  ✔ {triggered} snapshots triggered ({elapsed_str(trigger_start)})"))
+    if failed_trigger:
+        print(yellow(f"  ⚠ {failed_trigger} failed to trigger"))
+ 
+    # Save snapshot map for resume capability
+    snap_map_path = os.path.join(run_folder, "snapshot_map.json")
+    with open(snap_map_path, "w") as f:
+        json.dump(keyword_to_snapshot, f, indent=2)
+ 
+    if not keyword_to_snapshot:
+        print(red("✘ No snapshots triggered."))
         sys.exit(1)
-    else:
-        all_results = [results] if results else []
-
-    if not all_results:
-        print(red("\n✘ No results returned."))
-        sys.exit(1)
-
-    output_path = save_results(all_results)
-
-    # JSON preview
-    print(f"\n--- JSON Preview (first result) ---")
-    if all_results and isinstance(all_results[0], dict):
-        print(json.dumps(all_results[0], indent=2, default=str)[:2000])
-
+ 
+    # ── Step 2: POLL all snapshots ──
+    print(f"\n⏳ Polling {triggered} snapshots (timeout {POLL_TIMEOUT // 60} min each)...\n")
+    all_results = asyncio.run(poll_all(keyword_to_snapshot, run_folder))
+ 
+    # ── Step 3: SAVE combined ──
+    print(f"\n{'─' * 40}")
+    save_combined(all_results, run_folder, keywords)
+ 
+    # Summary
+    total_records = sum(len(r) for r in all_results.values())
+    success = sum(1 for r in all_results.values() if r)
+    empty = sum(1 for r in all_results.values() if not r)
     total_time = elapsed_str(start_time)
+ 
     print(green(f"\n{'=' * 60}"))
-    print(green(f"  DONE — {len(all_results)} total results in {total_time}"))
-    print(green(f"  Output: {output_path}"))
+    print(green(f"  DONE — {total_records} records in {total_time}"))
+    print(green(f"  {success}/{triggered} keywords returned results"))
+    if empty:
+        print(yellow(f"  {empty} keywords returned 0 results"))
+    if failed_trigger:
+        print(yellow(f"  {failed_trigger} keywords failed to trigger"))
+    print(green(f"  Output: {run_folder}/"))
     print(green(f"{'=' * 60}"))
-
-
+ 
+ 
 if __name__ == "__main__":
     main()
-    
